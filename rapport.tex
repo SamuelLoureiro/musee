@@ -1,0 +1,603 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifXeTeX
+    \usepackage{fontspec}
+    \newcommand{\tikzsafe}{\NoAutoSpacing}
+\else
+    \usepackage[utf8]{inputenc}
+    \usepackage[T1]{fontenc}
+    \newcommand{\tikzsafe}{\shorthandoff{;:!?}}
+\fi
+\usepackage[french]{babel}
+\usepackage{geometry}
+\geometry{top=1.9cm, bottom=1.9cm, left=2.0cm, right=2.0cm}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!55!black,
+    urlcolor=blue!55!black,
+    citecolor=blue!55!black,
+    pdftitle={Musée virtuel adaptatif - Rapport IEVA},
+    pdfauthor={Samuel Amadeu Loureiro, Lucas de Paula Souza}
+}
+
+\definecolor{codebg}{RGB}{247,248,250}
+\definecolor{codekw}{RGB}{25,75,145}
+\definecolor{codecm}{RGB}{100,110,120}
+\definecolor{codestr}{RGB}{145,55,40}
+
+\lstset{
+    language=Python,
+    basicstyle=\ttfamily\footnotesize,
+    backgroundcolor=\color{codebg},
+    keywordstyle=\color{codekw}\bfseries,
+    commentstyle=\color{codecm}\itshape,
+    stringstyle=\color{codestr},
+    frame=single,
+    rulecolor=\color{gray!35},
+    breaklines=true,
+    showstringspaces=false,
+    tabsize=2,
+    aboveskip=8pt,
+    belowskip=8pt
+}
+
+\setlength{\parskip}{2pt}
+\setlength{\parindent}{0pt}
+\linespread{1.00}
+\setlength{\intextsep}{7pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{7pt plus 2pt minus 2pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textcolor{gray!80!black}{IEVA -- Interface Adaptative}}
+\fancyhead[R]{\small\textcolor{gray!80!black}{Musée virtuel adaptatif}}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\begin{document}
+
+% ============================================================================
+% PAGE DE GARDE
+% ============================================================================
+\begin{titlepage}
+    \centering
+    \vspace*{1.5cm}
+    {\large\scshape Master -- Unité d'enseignement IEVA\par}
+    \vspace{0.3cm}
+    {\normalsize Interface Adaptative\par}
+    \vspace{2.2cm}
+    \rule{\linewidth}{0.8pt}\\[0.6cm]
+    {\LARGE\bfseries Musée virtuel adaptatif : génération dynamique de salles par taxonomie et co-construction\par}
+    \vspace{0.4cm}
+    \rule{\linewidth}{0.8pt}\\[1.5cm]
+
+    {\large
+    \textbf{Encadrants :} Eric Maisel, Pierre Deloor\\[0.4cm]
+    \textbf{Auteurs :} Samuel Amadeu Loureiro, Lucas de Paula Souza\par}
+    \vspace{2.2cm}
+
+    \begin{minipage}{0.88\textwidth}
+        \small
+        \textbf{Résumé.} Ce rapport présente la conception, l'implémentation et l'évaluation d'un musée virtuel 3D adaptatif destiné à l'exploration d'une base de 76 œuvres impressionnistes. L'environnement est structuré comme une matrice de $5 \times 5$ salles générées à la volée côté serveur à mesure que l'avatar de l'utilisateur se déplace. Le profil du visiteur est modélisé par des degrés d'intérêt associés aux sommets d'un graphe sémantique hiérarchique à 5 niveaux. Nous détaillons successivement la génération aléatoire et par mots-clés, la sélection probabiliste des œuvres, la mise à jour asynchrone par co-construction (paramètre $\tau$), l'amortissement synchrone (paramètre $\sigma$), ainsi que la généralisation à une taxonomie complète par propagation ascendante et descendante. Enfin, un protocole d'évaluation par visiteurs simulés permet de quantifier l'adaptation effective du système et d'en analyser les limites.
+    \end{minipage}
+
+    \vfill
+    {\normalsize Novembre 2026\par}
+\end{titlepage}
+
+% ============================================================================
+% TABLE DES MATIERES & SECTION 1
+% ============================================================================
+\tableofcontents
+\vspace{0.35cm}
+\hrule
+\vspace{0.25cm}
+
+\section{Introduction et architecture du système}
+
+L'exploration d'une collection documentaire ou patrimoniale dans un environnement 3D pose un problème classique de mise en espace : figer l'emplacement des œuvres selon un classement unique satisfait rarement des visiteurs aux attentes variées. Dans le cadre de ce projet, nous utilisons la métaphore du musée virtuel pour explorer une base de données de 76 tableaux impressionnistes décrits par des métadonnées (peintre, titre, année, dimensions) et des étiquettes sémantiques.
+
+L'espace 3D est modélisé sous la forme d'une grille matricielle de $5 \times 5$ salles carrées de $10\,\text{m} \times 10\,\text{m}$, identifiées par leurs coordonnées $(i, j)$. Chaque salle peut accueillir jusqu'à $T = 8$ tableaux répartis sur ses quatre murs, tout en respectant deux contraintes fortes imposées par le cahier des charges :
+\begin{enumerate}
+    \item une fois généré, le contenu d'une salle reste figé pendant toute la durée de la visite ;
+    \item un même tableau ne peut apparaître qu'à un seul endroit du musée.
+\end{enumerate}
+
+\subsection{Architecture client-serveur}
+
+Le prototype repose sur une séparation nette entre le rendu 3D côté client et le calcul adaptatif côté serveur (figure~\ref{fig:archi}). Le client, développé en JavaScript avec Babylon.js selon une architecture entités-composants (\texttt{Simu}, \texttt{Monde}, \texttt{ActorManager}), gère la caméra à la première personne, la détection par lancer de rayon et la détection de franchissement de seuil entre deux salles via les indices $I = \lfloor (x + 5)/10 \rfloor$ et $J = \lfloor (z + 5)/10 \rfloor$.
+
+Le serveur Python (Flask) maintient l'état de la visite (\texttt{dejavuSalle} pour les salles déjà peuplées et l'attribut \texttt{dejavu} sur chaque instance de \texttt{Tableau}) ainsi que le graphe sémantique (\texttt{Graphe}). Cinq routes principales assurent la synchronisation : \texttt{/init} crée la structure architecturale des salles, \texttt{/assets} fournit les matériaux, \texttt{/salle} génère les œuvres lors de l'entrée dans une salle encore vide (y compris la salle initiale $(0,0)$ dès le chargement), \texttt{/click} transmet la sélection d'une œuvre et \texttt{/tictac} déclenche toutes les 10 secondes l'amortissement périodique des intérêts.
+
+\begin{figure}[H]
+\centering
+{\tikzsafe
+\begin{tikzpicture}[
+    node distance=1.2cm and 2.2cm,
+    box/.style={draw, rounded corners=3pt, fill=codebg, minimum width=3.5cm, minimum height=1.35cm, align=center, font=\small},
+    arr/.style={-{Stealth[length=2.3mm]}, thick}
+]
+\node[box] (client) {\textbf{Client 3D (Babylon.js)}\\ \footnotesize Caméra, raycast, scène};
+\node[box, right=3.8cm of client] (serveur) {\textbf{Serveur Flask}\\ \footnotesize \texttt{serveur.py} (Musee, Scene)};
+\node[box, below=1.0cm of serveur] (graphe) {\textbf{Modèle adaptatif}\\ \footnotesize \texttt{graphe.py} (Graphe, Noeud)};
+
+\draw[arr] ([yshift=14pt]client.east) -- node[above, font=\footnotesize] {\texttt{/init}, \texttt{/salle?I=\&J=}} ([yshift=14pt]serveur.west);
+\draw[arr] (serveur.west) -- node[above=-1pt, font=\scriptsize] {JSON (acteurs 3D)} (client.east);
+\draw[arr, dashed] ([yshift=-14pt]client.east) -- node[below, font=\footnotesize] {\texttt{/click?Nom=} et \texttt{/tictac} (10\,s)} ([yshift=-14pt]serveur.west);
+\draw[arr] (serveur.south) -- node[right, font=\footnotesize, align=left] {Mise à jour \&\\sélection ($T=8$)} (graphe.north);
+\end{tikzpicture}
+}
+\caption{Interactions client-serveur entre le rendu 3D et le graphe sémantique.}
+\label{fig:archi}
+\end{figure}
+
+\subsection{Données et structure réelle de la base}
+
+Les œuvres proviennent du fichier \texttt{inventaire.json}, qui recense 76 tableaux répartis sur 12 peintres (Bazille, Caillebotte, Cassat, Cézanne, Degas, Manet, Monet, Morisot, Pissarro, Renoir, Seurat et Sisley). La hiérarchie des concepts est définie dans \texttt{concepts.csv} et reprend les trois branches de l'annexe A de l'énoncé : les \emph{lieux}, les \emph{activités} et les \emph{peintres}.
+
+L'inspection du jeu de données initial a toutefois mis en évidence plusieurs anomalies qu'il a fallu prendre en compte dès le chargement :
+\begin{itemize}
+    \item le fichier \texttt{concepts.csv} contenait un espace avant \texttt{root} sur les trois premières lignes, une orthographe incohérente (\texttt{activités} au pluriel en ligne 3 contre \texttt{activité} ailleurs) et trois arcs dupliqués en fin de fichier ;
+    \item dans \texttt{Musee.\_\_init\_\_}, l'attribut \texttt{self.graphe.root} était instancié en dehors de \texttt{noeuds}, ce qui laissait \texttt{root} sans enfants et réduisait tout le graphe à 2 niveaux ;
+    \item dans \texttt{inventaire.json}, le tableau \texttt{PIS01} possède l'étiquette \texttt{"quai"} absente de \texttt{concepts.csv} (nœud feuille sans parent), et 14 œuvres pointent directement vers des concepts intermédiaires de niveau 2 (tels que \texttt{campagne}, \texttt{loisir}, \texttt{ville} ou \texttt{P1}).
+\end{itemize}
+Après nettoyage du CSV, rattachement correct de \texttt{root} dans \texttt{ajouterNoeud} et filtrage des doublons dans \texttt{ajouterArc}, le graphe complet comporte 128 sommets et 290 arcs structurés sur 5 niveaux (de 0 à 4).
+
+% ============================================================================
+% SECTION 2
+% ============================================================================
+\section{Génération du contenu des salles par mots-clés}
+
+\subsection{Du tirage aléatoire au calcul d'intérêt des œuvres}
+
+La première approche de peuplement consiste à sélectionner aléatoirement 8 tableaux non encore exposés à chaque entrée dans une salle vierge. Cette stratégie garantit l'absence de doublons et l'immutabilité des salles via \texttt{dejavuSalle}, mais n'offre aucune personnalisation.
+
+Pour orienter la visite, chaque sommet $s$ du graphe porte un degré d'intérêt $I(s)$, initialisé à $1{,}0$. La pertinence d'une œuvre $o$ de niveau 0 est définie par la somme des intérêts des étiquettes $V^+(o)$ qui la caractérisent :
+\begin{equation}
+    I(o) = \sum_{t \in V^+(o)} I(t)
+\end{equation}
+Dans \texttt{graphe.py}, la méthode \texttt{calculerInteretObjet(o)} calcule cette somme (pondérée par le poids de l'arc $w_{o,t}$, égal à $1{,}0$ par défaut) et la méthode \texttt{calculerObjetsDInteret(n)} trie les œuvres par intérêt décroissant afin de renvoyer les $n$ plus pertinentes.
+
+\subsection{Validation sur mot-clé unique et gestion du débordement}
+
+Conformément aux questions 1 et 2 de la section 2 de l'énoncé, nous avons vérifié ce mécanisme en attribuant un intérêt unitaire à un unique nœud sélectionné aléatoirement et $0{,}0$ à tous les autres concepts ($L \ge 1$). Pour le tag \texttt{'promenade'}, qui caractérise 17 œuvres dans la base, la capacité d'une salle étant de $T = 8$, la méthode place d'abord 8 œuvres pertinentes dans la première salle (\texttt{BAZ04}, \texttt{CAI03}, \texttt{CAI07}, \texttt{CAI09}, \texttt{CEZ02}, \texttt{CEZ03}, \texttt{CEZ06}, \texttt{MON01}), puis marque chacune d'elles avec \texttt{dejavu = 1}. Lors du passage dans la salle suivante, le filtrage sur \texttt{dejavu == 0} permet de récupérer les 8 œuvres suivantes correspondant également à \texttt{'promenade'} (\texttt{MON03}, \texttt{MON04}, \texttt{MON08}, \texttt{MOR04}, \texttt{SEU01}, \texttt{SEU02}, \texttt{SIS05}, \texttt{SIS06}), la 17\textsuperscript{e} étant traitée dans la troisième salle. Lorsque l'inventaire est entièrement épuisé (\texttt{len(objetsDisponibles) == 0}), \texttt{onSalle()} renvoie proprement une scène vide sans erreur.
+
+\subsection{Sélection probabiliste des œuvres (Question 3)}
+
+Une sélection purement déterministe (prendre systématiquement les 8 œuvres de plus fort score) présente deux défauts : elle enferme rapidement l'utilisateur dans un sous-ensemble très étroit et épuise en deux ou trois salles toutes les œuvres d'un thème donné. Pour introduire une part d'exploration tout en respectant les préférences estimées, nous avons implémenté \texttt{calculerObjetsProbabiliste} selon un tirage par roulette pondérée sans remise.
+
+Soit $\mathcal{C}$ l'ensemble des œuvres disponibles dans le musée (\texttt{dejavu == 0}). La probabilité de sélectionner l'œuvre $o \in \mathcal{C}$ à une étape donnée est proportionnelle à une puissance de son intérêt courant :
+\begin{equation}
+    P(o) = \frac{\max(0,\, I(o))^k}{\sum_{o' \in \mathcal{C}} \max(0,\, I(o'))^k}
+\end{equation}
+où l'exposant $k$ règle la sélectivité du tirage. Avec $k = 1$, les écarts bruts entre scores (par exemple $I(o) \approx 6$ pour une œuvre ciblée contre $2{,}5$ pour une œuvre neutre) restent faibles face au grand nombre d'œuvres non ciblées, ce qui rend le tirage trop proche de l'aléatoire. Un exposant $k = 2$ accentue le contraste en faveur des œuvres pertinentes tout en conservant une probabilité non nulle de faire apparaître des tableaux connexes. Si la somme des poids est nulle, la fonction bascule sur un tirage uniforme.
+
+\noindent\begin{minipage}{\linewidth}
+\begin{lstlisting}[caption={Sélection probabiliste sans remise dans \protect\texttt{graphe.py}.}]
+def calculerObjetsProbabiliste(self, n=999, objets=None, exposant=2):
+  candidats = list(objets) if objets is not None else list(self.niveaux[0])
+  if len(candidats) == 0 or n <= 0:
+    return []
+  for o in candidats:
+    self.calculerInteretObjet(o)
+  nb = min(n, len(candidats))
+  selection = []
+  poids = [max(0.0, o.consulterInteret()) ** exposant for o in candidats]
+  while len(selection) < nb and len(candidats) > 0:
+    if sum(poids) <= 0:
+      idx = random.randrange(len(candidats))
+    else:
+      idx = random.choices(range(len(candidats)), weights=poids, k=1)[0]
+    selection.append(candidats.pop(idx))
+    poids.pop(idx)
+  return selection
+\end{lstlisting}
+\end{minipage}
+
+% ============================================================================
+% SECTION 3
+% ============================================================================
+\section{Co-construction et amortissement des degrés d'intérêt}
+
+\subsection{Mise à jour asynchrone par interaction (\texttt{asynchrone})}
+
+Chaque clic du visiteur sur un tableau $o$ (\texttt{/click?Nom=...}) traduit un intérêt explicite pour les étiquettes $V^+(o)$ qui décrivent cette œuvre. Afin d'éviter une croissance illimitée des poids, la quantité totale d'intérêt sur l'ensemble des tags $K_s$ (les 37 sommets du niveau 1) est maintenue constante. Lors d'une interaction avec $o$, une fraction $\tau \in [0, 1]$ est prélevée sur chaque tag de $K_s$, puis redistribuée uniformément entre les tags liés à $o$ :
+\begin{equation}
+\begin{aligned}
+    C &= \sum_{w \in K_s} \tau I(w), \qquad R = \frac{C}{|V^+(o)|}, \\
+    \Delta I(w) &=
+    \begin{cases}
+        R - \tau I(w) & \text{si } w \in V^+(o), \\
+        -\tau I(w) & \text{sinon.}
+    \end{cases}
+\end{aligned}
+\end{equation}
+Par construction, $\sum_{w \in K_s} \Delta I(w) = |V^+(o)| \cdot R - \sum_{w \in K_s} \tau I(w) = 0$. La somme globale reste donc invariante et égale à $37{,}0$.
+
+Un cas particulier apparaît avec les 14 tableaux de \texttt{inventaire.json} dont certains tags appartiennent au niveau 2 (par exemple \texttt{CAS03} associé à \texttt{campagne}, \texttt{loisir} et \texttt{Cassat}). Si l'on divisait $C$ par $|V^+(o)|$ en ne mettant à jour que les tags de niveau 1, une partie de la masse $C$ serait perdue à chaque clic. Nous avons donc étendu les parents de niveau $>1$ vers leurs étiquettes filles de niveau 1 lors du calcul de $V^+(o)$ dans \texttt{asynchrone}, ce qui garantit la conservation stricte de la somme d'intérêt tout en renforçant l'ensemble des concepts associés au tableau.
+
+\subsection{Influence du paramètre $\tau$}
+
+La figure~\ref{fig:tau} montre l'évolution mesurée du degré d'intérêt des tags \texttt{Manet} (ciblé) et \texttt{Degas} (non ciblé) au fil de 10 clics consécutifs sur le tableau \texttt{MAN02} (décrit par 4 tags : \texttt{forêt}, \texttt{repas}, \texttt{social}, \texttt{Manet}). Puisque la somme totale vaut $37{,}0$, la limite asymptotique pour chacun des 4 tags renforcés est $37{,}0 / 4 = 9{,}25$.
+
+\begin{figure}[H]
+\centering
+{\tikzsafe
+\begin{tikzpicture}[xscale=0.9, yscale=0.44]
+    \draw[gray!25] (0,0) grid (10,10);
+    \draw[->] (0,0) -- (10.4,0) node[right, font=\footnotesize] {Clics};
+    \draw[->] (0,0) -- (0,10.3) node[above, font=\footnotesize] {$I(t)$};
+    \foreach \x in {0,2,4,6,8,10} \node[below, font=\scriptsize] at (\x,0) {\x};
+    \foreach \y in {0,2,4,6,8,10} \node[left, font=\scriptsize] at (0,\y) {\y};
+    \draw[dotted, black!60] (0,9.25) -- (10,9.25) node[right, font=\scriptsize] {$9{,}25$};
+
+    % tau = 0.05
+    \draw[thick, teal] plot coordinates {
+        (0,1.0) (1,1.413) (2,1.804) (3,2.177) (4,2.530) (5,2.866)
+        (6,3.185) (7,3.489) (8,3.777) (9,4.050) (10,4.310)
+    };
+    % tau = 0.20
+    \draw[thick, blue!75!black] plot coordinates {
+        (0,1.0) (1,2.650) (2,3.970) (3,5.026) (4,5.871) (5,6.547)
+        (6,7.087) (7,7.520) (8,7.866) (9,8.143) (10,8.364)
+    };
+    % tau = 0.50
+    \draw[thick, red!75!black] plot coordinates {
+        (0,1.0) (1,5.125) (2,7.188) (3,8.219) (4,8.734) (5,8.992)
+        (6,9.121) (7,9.186) (8,9.218) (9,9.234) (10,9.242)
+    };
+    % Degas pour tau=0.20 et tau=0.50
+    \draw[thick, dashed, blue!75!black] plot coordinates {
+        (0,1.0) (1,0.800) (2,0.640) (3,0.512) (4,0.410) (5,0.328)
+        (6,0.262) (7,0.210) (8,0.168) (9,0.134) (10,0.107)
+    };
+    \draw[thick, dashed, red!75!black] plot coordinates {
+        (0,1.0) (1,0.500) (2,0.250) (3,0.125) (4,0.062) (5,0.031)
+        (6,0.016) (7,0.008) (8,0.004) (9,0.002) (10,0.001)
+    };
+
+    % Legende
+    \node[draw, fill=white, anchor=west, font=\scriptsize, align=left] at (5.3,5.2) {
+        \textcolor{red!75!black}{---} Manet ($\tau=0{,}50$)\\
+        \textcolor{blue!75!black}{---} Manet ($\tau=0{,}20$)\\
+        \textcolor{teal}{---} Manet ($\tau=0{,}05$)\\
+        \textcolor{blue!75!black}{- -} Degas ($\tau=0{,}20$)\\
+        \textcolor{red!75!black}{- -} Degas ($\tau=0{,}50$)
+    };
+\end{tikzpicture}
+}
+\caption{Évolution de l'intérêt des tags \texttt{Manet} et \texttt{Degas} sur 10 clics sur \texttt{MAN02} pour différentes valeurs de $\tau$.}
+\label{fig:tau}
+\end{figure}
+
+Le paramètre $\tau$ règle directement la réactivité de l'interface. Avec une valeur faible ($\tau = 0{,}05$), le profil évolue lentement (\texttt{Manet} atteint seulement $4{,}31$ après 10 clics), ce qui protège le modèle contre des clics accidentels mais rend la personnalisation peu perceptible sur une visite courte. À l'opposé, un taux élevé ($\tau = 0{,}50$) fait converger le tag vers $9{,}24$ en moins de 8 clics et écrase presque immédiatement les autres thèmes (\texttt{Degas} chute à $0{,}062$ dès le 4\textsuperscript{e} clic), rendant le système trop instable si l'utilisateur change d'avis d'une salle à l'autre. Le compromis $\tau = 0{,}20$ retenu par défaut permet une montée rapide dès les deux premiers clics ($2{,}65$ puis $3{,}97$) tout en conservant une trace exploitable des intérêts antérieurs.
+
+\subsection{Amortissement synchrone (\texttt{synchrone}) et influence de $\sigma$}
+
+L'intérêt d'un visiteur pour un thème s'estompant avec le temps, la méthode \texttt{synchrone()} est appelée périodiquement (toutes les 10 secondes via \texttt{/tictac} dans \texttt{simu.js}). Elle calcule la moyenne $I_{\text{avg}} = \frac{1}{|K_s|} \sum_{w \in K_s} I(w)$ (égale à $1{,}0$ par conservation), prélève une quantité $\sigma (I(w) - I_{\text{avg}})$ sur l'ensemble des tags $I_{\text{high}}$ au-dessus de la moyenne et la redistribue uniformément aux tags $I_{\text{low}}$ situés en dessous.
+
+\begin{figure}[H]
+\centering
+{\tikzsafe
+\begin{tikzpicture}[xscale=0.62, yscale=0.70]
+    \draw[gray!25] (0,0) grid (15,5.5);
+    \draw[->] (0,0) -- (15.5,0) node[right, font=\footnotesize] {Appels \texttt{synchrone}};
+    \draw[->] (0,0) -- (0,5.8) node[above, font=\footnotesize] {$I(t)$};
+    \foreach \x in {0,3,6,9,12,15} \node[below, font=\scriptsize] at (\x,0) {\x};
+    \foreach \y in {0,1,2,3,4,5} \node[left, font=\scriptsize] at (0,\y) {\y};
+    \draw[dotted, black!60] (0,1.0) -- (15,1.0) node[right, font=\scriptsize] {$I_{\text{avg}}=1$};
+
+    \draw[thick, teal] plot coordinates {
+        (0,5.026) (1,4.825) (2,4.633) (3,4.452) (4,4.279) (5,4.115)
+        (6,3.959) (7,3.812) (8,3.671) (9,3.537) (10,3.411) (11,3.290)
+        (12,3.175) (13,3.067) (14,2.963) (15,2.865)
+    };
+    \draw[thick, blue!75!black] plot coordinates {
+        (0,5.026) (1,4.623) (2,4.261) (3,3.935) (4,3.641) (5,3.377)
+        (6,3.140) (7,2.926) (8,2.733) (9,2.560) (10,2.404) (11,2.263)
+        (12,2.137) (13,2.023) (14,1.921) (15,1.829)
+    };
+    \draw[thick, orange!85!black] plot coordinates {
+        (0,5.026) (1,3.818) (2,2.973) (3,2.381) (4,1.967) (5,1.677)
+        (6,1.474) (7,1.332) (8,1.232) (9,1.162) (10,1.114) (11,1.080)
+        (12,1.056) (13,1.039) (14,1.027) (15,1.019)
+    };
+    \draw[thick, red!75!black] plot coordinates {
+        (0,5.026) (1,3.013) (2,2.007) (3,1.503) (4,1.252) (5,1.126)
+        (6,1.063) (7,1.031) (8,1.016) (9,1.008) (10,1.004) (11,1.002)
+        (12,1.001) (13,1.000) (14,1.000) (15,1.000)
+    };
+    \draw[thick, dashed, blue!75!black] plot coordinates {
+        (0,0.512) (1,0.561) (2,0.605) (3,0.644) (4,0.680) (5,0.712)
+        (6,0.741) (7,0.767) (8,0.790) (9,0.811) (10,0.830) (11,0.847)
+        (12,0.862) (13,0.876) (14,0.888) (15,0.900)
+    };
+
+    \node[draw, fill=white, anchor=north east, font=\scriptsize, align=left] at (14.8,5.4) {
+        \textcolor{teal}{---} Manet ($\sigma=0{,}05$)\\
+        \textcolor{blue!75!black}{---} Manet ($\sigma=0{,}10$)\\
+        \textcolor{orange!85!black}{---} Manet ($\sigma=0{,}30$)\\
+        \textcolor{red!75!black}{---} Manet ($\sigma=0{,}50$)\\
+        \textcolor{blue!75!black}{- -} Degas ($\sigma=0{,}10$)
+    };
+\end{tikzpicture}
+}
+\caption{Décroissance vers $I_{\text{avg}}=1{,}0$ après 3 clics sur \texttt{MAN02} selon le paramètre d'amortissement $\sigma$.}
+\label{fig:sigma}
+\end{figure}
+
+La figure~\ref{fig:sigma} met en évidence le comportement exponentiel de l'oubli dynamique. À raison d'un appel toutes les 10 secondes, 15 appels représentent 2 minutes 30 sans interaction. Pour $\sigma = 0{,}50$, le pic retombe à $1{,}00$ en à peine 2 minutes, ce qui efface le profil utilisateur pendant qu'il observe simplement les salles. Avec $\sigma = 0{,}05$, la mémoire persiste très longtemps ($2{,}865$ après 15 ticks), ralentissant le retour vers un état neutre en cas de changement d'intérêt. La valeur $\sigma = 0{,}10$ assure une décroissance progressive (passage de $5{,}03$ à $1{,}83$ en 150 secondes), laissant suffisamment de temps à l'utilisateur pour explorer un thème tout en assurant l'effacement progressif des thèmes abandonnés.
+
+% ============================================================================
+% SECTION 4
+% ============================================================================
+\section{Généralisation aux taxonomies multiniveaux (Section 5)}
+
+\subsection{Limites du modèle à 2 niveaux et structuration hiérarchique}
+
+Dans un modèle limité aux deux premiers niveaux, les étiquettes sont totalement indépendantes : cliquer sur un tableau de \texttt{Monet} renforce \texttt{Monet}, mais n'apporte aucun poids supplémentaire aux autres peintres impressionnistes proches comme \texttt{Sisley}, \texttt{Renoir} ou \texttt{Pissarro}, pourtant regroupés sous le même nœud \texttt{P3}. De même, l'intérêt pour \texttt{port} ne bénéficie pas à \texttt{mer}, \texttt{côte} ou \texttt{plage} sous \texttt{maritime}.
+
+La taxonomie complète corrige cette limite en organisant les concepts sur 5 niveaux (figure~\ref{fig:taxo}) : le niveau 0 contient les 76 œuvres, le niveau 1 les 37 tags feuilles (dont le tag isolé \texttt{quai}), le niveau 2 les 11 sous-catégories, le niveau 3 les trois grands axes sémantiques (\texttt{lieu}, \texttt{activité}, \texttt{peintres}) et le niveau 4 le sommet \texttt{root}.
+
+\begin{figure}[H]
+\centering
+{\tikzsafe
+\begin{tikzpicture}[
+    node distance=0.75cm and 0.35cm,
+    n/.style={draw, rounded corners=2pt, fill=codebg, font=\scriptsize, inner sep=3pt},
+    arr/.style={-{Stealth[length=1.8mm]}, draw=black!70}
+]
+\node[n, fill=gray!20] (root) {\texttt{root} (L4)};
+\node[n, below left=0.75cm and 2.8cm of root] (lieu) {\texttt{lieu} (L3)};
+\node[n, below=0.75cm of root] (act) {\texttt{activité} (L3)};
+\node[n, below right=0.75cm and 2.4cm of root] (pei) {\texttt{peintres} (L3)};
+
+\node[n, below left=0.75cm and 0.45cm of lieu] (camp) {\texttt{campagne} (L2)};
+\node[n, below right=0.75cm and 0.0cm of lieu] (mari) {\texttt{maritime} (L2)};
+\node[n, below=0.75cm of act] (lois) {\texttt{loisir} (L2)};
+\node[n, below left=0.75cm and 0.05cm of pei] (p1) {\texttt{P1} (L2)};
+\node[n, below right=0.75cm and 0.3cm of pei] (p3) {\texttt{P3} (L2)};
+
+\node[n, below=0.75cm of camp] (foret) {\texttt{forêt} (L1)};
+\node[n, below left=0.75cm and -0.35cm of mari] (port) {\texttt{port} (L1)};
+\node[n, below=0.75cm of lois] (prom) {\texttt{promenade} (L1)};
+\node[n, below=0.75cm of p1] (manet) {\texttt{Manet} (L1)};
+\node[n, below=0.75cm of p3] (monet) {\texttt{Monet} (L1)};
+\node[n, right=0.25cm of monet] (sisley) {\texttt{Sisley} (L1)};
+
+\node[n, fill=blue!8, below=0.75cm of foret] (man02) {\texttt{MAN02} (L0)};
+\node[n, fill=blue!8, below=0.75cm of monet] (mon04) {\texttt{MON04} (L0)};
+
+\foreach \u/\v in {lieu/root, act/root, pei/root, camp/lieu, mari/lieu, lois/act, p1/pei, p3/pei,
+                   foret/camp, port/mari, prom/lois, manet/p1, monet/p3, sisley/p3,
+                   man02/foret, man02/manet, mon04/port, mon04/prom, mon04/monet}
+    \draw[arr] (\u) -- (\v);
+\end{tikzpicture}
+}
+\caption{Extrait de la taxonomie à 5 niveaux construite à partir de \texttt{concepts.csv} et \texttt{inventaire.json}.}
+\label{fig:taxo}
+\end{figure}
+
+\subsection{Algorithme de propagation bottom-up puis top-down}
+
+Lors de nos premiers essais d'une propagation inspirée directement de Bonis \emph{et al.} (2009), une somme additive directe $\sum_i I(\text{enfant}_i)$ appliquée de bas en haut a révélé deux biais importants dans notre corpus :
+\begin{enumerate}
+    \item \textbf{Biais de cardinalité :} certains tags sont associés à 20 tableaux (comme \texttt{social}) ou 17 tableaux (\texttt{habitation}), tandis que \texttt{forêt} ou \texttt{Pissaro} n'apparaissent que dans un seul tableau. Une somme non normalisée multiplie artificiellement par 20 le poids de \texttt{social} et écrase les préférences réelles du visiteur ;
+    \item \textbf{Dérive par appels répétés :} la génération d'une salle étant déclenchée à chaque changement de pièce, réappliquer une diffusion sur les mêmes tags de niveau 1 sans mémoriser leur signal d'origine efface progressivement les contrastes issus de \texttt{asynchrone}.
+\end{enumerate}
+
+Pour éviter ces deux écueils tout en respectant strictement la boucle de propagation demandée par l'énoncé, chaque \texttt{Noeud} conserve son intérêt direct \texttt{interetBase} (mis à jour uniquement par \texttt{asynchrone} et \texttt{synchrone}) distinct de son intérêt propagé \texttt{interet}.
+
+\paragraph{Propagation ascendante (\texttt{calculUpInteret}).}
+Les degrés d'intérêt sont propagés du niveau 0 vers le sommet :
+\begin{itemize}
+    \item au niveau 0, chaque œuvre évalue la moyenne pondérée de l'\texttt{interetBase} de ses parents ;
+    \item au niveau 1, chaque tag conserve son \texttt{interetBase} ;
+    \item pour chaque niveau $l \ge 2$ (à l'exception de \texttt{root}, qui ne doit pas mélanger les trois branches indépendantes \texttt{lieu}, \texttt{activité} et \texttt{peintres}), un concept reçoit la moyenne pondérée des intérêts de ses enfants de niveau $l-1$ (ou de tous ses enfants s'il est relié directement à une œuvre).
+\end{itemize}
+
+\paragraph{Propagation descendante (\texttt{calculDownInteret}).}
+En parcourant les niveaux de haut en bas (de $L_{\max}-1$ jusqu'au niveau 1), chaque sommet $n$ combine son état propre avec la moyenne pondérée de ses parents non-\texttt{root} selon un facteur de mélange $\beta = 0{,}4$ :
+\begin{equation}
+    I(n) = (1 - \beta)\, I_{\text{base}}(n) + \beta\, \frac{1}{|P(n)|} \sum_{p \in P(n)} I(p)\, w_{n,p}
+\end{equation}
+où $I_{\text{base}}(n)$ vaut \texttt{interetBase} au niveau 1 et l'intérêt ascendant aux niveaux supérieurs. Enfin, les scores des œuvres au niveau 0 sont recalculés via \texttt{calculerInteretObjet(o)}. Ce schéma est \textbf{idempotent} : exécuter la propagation une fois ou dix fois de suite produit exactement les mêmes valeurs tant qu'aucun clic ni aucun \texttt{tictac} n'intervient. De plus, les bugs de \texttt{normalisationInteret} (variable \texttt{doiMax} remplacée par \texttt{interetMax}), \texttt{montrerDoiNiveau} (\texttt{n.interet}) et \texttt{Objet.calculInteret} (\texttt{consulterParents()}) ont été corrigés.
+
+\subsection{Mise en évidence de la généralisation sur un clic unique}
+
+Pour isoler l'apport de la section 5 par rapport au modèle à 2 niveaux, nous avons simulé un unique clic sur le tableau \texttt{MON04} (\emph{Impression, soleil levant}, associé aux tags \texttt{port}, \texttt{promenade}, \texttt{Monet}). Le tableau~\ref{tab:gen} compare les intérêts des tags obtenus avant et après propagation hiérarchique.
+
+\begin{table}[H]
+\centering
+\caption{Effet d'un clic unique sur \texttt{MON04} : comparaison des intérêts de tags entre 2 niveaux et 5 niveaux.}
+\label{tab:gen}
+\begin{tabular}{llcc}
+\toprule
+\textbf{Tag} & \textbf{Lien avec \texttt{MON04}} & \textbf{2 niveaux} & \textbf{5 niveaux} \\
+\midrule
+\texttt{Monet} & Tag direct & $3{,}267$ & $2{,}448$ \\
+\texttt{port} & Tag direct & $3{,}267$ & $2{,}461$ \\
+\texttt{Sisley}, \texttt{Renoir}, \texttt{Pissaro} & Frères sous \texttt{P3} & $0{,}800$ & $\mathbf{0{,}968}$ \\
+\texttt{côte}, \texttt{mer} & Frères sous \texttt{maritime} & $0{,}800$ & $\mathbf{0{,}981}$ \\
+\texttt{Manet}, \texttt{Degas} & Autres peintres (\texttt{P1}, \texttt{P4}) & $0{,}800$ & $0{,}820$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Sans propagation, tous les peintres non cliqués restent à l'identique ($0{,}800$). Grâce à la taxonomie, \texttt{Sisley}, \texttt{Renoir} et \texttt{Pissaro} dépassent nettement les peintres d'autres groupes ($0{,}968$ contre $0{,}820$), et les thèmes maritimes connexes (\texttt{côte}, \texttt{mer}) montent à $0{,}981$. Par conséquent, deux œuvres jamais cliquées de peintres frères gagnent immédiatement plusieurs places dans le classement global : \texttt{SIS08} (Sisley, \texttt{côte}) passe du rang \textbf{\#75} au rang \textbf{\#65}, et \texttt{PIS01} (Pissarro) passe du rang \textbf{\#60} au rang \textbf{\#53}.
+
+% ============================================================================
+% SECTION 5
+% ============================================================================
+\section{Prise de recul et évaluation expérimentale (Section 6)}
+
+\subsection{Méthode d'évaluation par visiteurs virtuels}
+
+Démontrer qu'un environnement adaptatif répond aux centres d'intérêt d'un usager suppose d'observer si les contenus générés au fil du parcours convergent vers ses préférences plus efficacement qu'une exploration non guidée. En l'absence d'une campagne de tests auprès d'un large panel de participants humains, nous avons conçu dans \texttt{evaluation.py} un protocole de simulation reproductible basé sur des \textbf{profils de visiteurs virtuels}.
+
+Chaque visiteur simulé est défini par un ensemble cible d'étiquettes $\mathcal{T}_{\text{cible}}$ représentant son centre d'intérêt caché. Il entre dans une salle initiale aléatoire $S_0$ (de capacité $T=8$), puis parcourt $5$ salles supplémentaires ($S_1$ à $S_5$, soit $48$ œuvres vues sur les $76$ disponibles, évitant la saturation complète du musée). Dans chaque salle, s'il rencontre des œuvres correspondant à $\mathcal{T}_{\text{cible}}$, il clique sur au plus 2 d'entre elles (\texttt{asynchrone}), et un top \texttt{synchrone} est simulé entre deux salles. Quatre stratégies sont comparées sur $30$ graines aléatoires :
+\begin{enumerate}
+    \item \textbf{Aléatoire (Section 1)} : sélection uniforme sans prise en compte des clics ;
+    \item \textbf{2 niveaux déterministe (Sections 2--4)} : tri direct sans propagation hiérarchique ;
+    \item \textbf{5 niveaux déterministe (Section 5)} : propagation complète puis tri décroissant ;
+    \item \textbf{5 niveaux probabiliste (Sections 5 + 2-Q3)} : propagation suivie d'un tirage pondéré ($k=2$).
+\end{enumerate}
+
+Pour quantifier les résultats, nous mesurons la précision moyenne par salle $P@8$ (proportion de tableaux de la salle appartenant à $\mathcal{T}_{\text{cible}}$), la précision moyenne sur les trois salles suivant les premières interactions $P@8(S_1\text{--}S_3)$, ainsi que le rappel cumulé au bout de 6 salles ($\text{Rappel}@6$).
+
+\subsection{Résultats d'adaptation par profils}
+
+Le tableau~\ref{tab:eval} synthétise les performances moyennes obtenues sur 4 profils de granularité différente : un peintre isolé (\texttt{Manet}, 8 tableaux), un thème précis (\texttt{spectacle}, 14 tableaux), une catégorie de lieu (\texttt{campagne} et ses fils, 22 tableaux) et un groupe de peintres (\texttt{P3}, 20 tableaux).
+
+\begin{table}[H]
+\centering
+\caption{Comparaison des stratégies d'adaptation sur 30 visites simulées (6 salles de 8 œuvres).}
+\label{tab:eval}
+\begin{tabular}{llcc}
+\toprule
+\textbf{Profil visiteur} & \textbf{Stratégie} & \textbf{$P@8(S_1\text{--}S_3)$} & \textbf{$\text{Rappel}@6$} \\
+\midrule
+Peintre (\texttt{Manet}) & Aléatoire (S1) & $0{,}111$ & $0{,}658$ \\
+ & 2 niveaux dét. & $0{,}260$ & $1{,}000$ \\
+ & 5 niveaux dét. & $\mathbf{0{,}293}$ & $1{,}000$ \\
+ & 5 niveaux prob. & $0{,}204$ & $0{,}942$ \\
+\midrule
+Thème (\texttt{spectacle}) & Aléatoire (S1) & $0{,}193$ & $0{,}643$ \\
+ & 2 niveaux dét. & $0{,}464$ & $1{,}000$ \\
+ & 5 niveaux dét. & $\mathbf{0{,}468}$ & $1{,}000$ \\
+ & 5 niveaux prob. & $0{,}365$ & $0{,}969$ \\
+\midrule
+Catégorie (\texttt{campagne}) & Aléatoire (S1) & $0{,}296$ & $0{,}615$ \\
+ & 2 niveaux dét. & $0{,}651$ & $0{,}958$ \\
+ & 5 niveaux dét. & $\mathbf{0{,}686}$ & $0{,}997$ \\
+ & 5 niveaux prob. & $0{,}485$ & $0{,}918$ \\
+\midrule
+Groupe (\texttt{P3}) & Aléatoire (S1) & $0{,}265$ & $0{,}655$ \\
+ & 2 niveaux dét. & $0{,}362$ & $0{,}803$ \\
+ & 5 niveaux dét. & $\mathbf{0{,}365}$ & $\mathbf{0{,}848}$ \\
+ & 5 niveaux prob. & $0{,}342$ & $0{,}790$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+L'adaptation est nette sur l'ensemble des profils : dans les trois salles qui suivent la salle initiale, la précision est multipliée par $2{,}3$ à $2{,}6$ par rapport à la base aléatoire pour \texttt{Manet}, \texttt{spectacle} et \texttt{campagne}. La taxonomie à 5 niveaux améliore systématiquement la version à 2 niveaux, à la fois en précision immédiate (\texttt{Manet} passe de $0{,}260$ à $0{,}293$ grâce à la prise en compte du tag \texttt{P1} sur \texttt{MAN06}) et en rappel sur les groupes multi-étiquettes (\texttt{P3} passe de $0{,}803$ à $0{,}848$).
+
+La figure~\ref{fig:courbe_campagne} détaille l'évolution salle par salle sur le profil \texttt{campagne}. En mode déterministe à 5 niveaux, la salle $S_1$ atteint en moyenne $88{,}7\,\%$ d'œuvres pertinentes (soit plus de 7 tableaux sur 8) et $S_2$ atteint $72{,}9\,\%$. Ce pic massif entraîne cependant un épuisement rapide des 22 œuvres disponibles dès la salle $S_4$ ($9{,}6\,\%$ en $S_5$). À l'inverse, le mode probabiliste maintient un taux compris entre $43\,\%$ et $52\,\%$ de $S_1$ à $S_4$ et conserve encore $34{,}6\,\%$ d'œuvres pertinentes en $S_5$, offrant une visite plus équilibrée.
+
+\begin{figure}[H]
+\centering
+{\tikzsafe
+\begin{tikzpicture}[xscale=1.45, yscale=3.4]
+    \draw[gray!25] (0,0) grid (5,0.95);
+    \draw[->] (0,0) -- (5.3,0) node[right, font=\footnotesize] {Salle};
+    \draw[->] (0,0) -- (0,1.02) node[above, font=\footnotesize] {$P@8$};
+    \foreach \x in {0,1,2,3,4,5} \node[below, font=\scriptsize] at (\x,0) {$S_{\x}$};
+    \foreach \y in {0,0.2,0.4,0.6,0.8} \node[left, font=\scriptsize] at (0,\y) {\y};
+
+    \draw[thick, gray!80!black, dashed] plot coordinates {
+        (0,0.275) (1,0.308) (2,0.300) (3,0.279) (4,0.267) (5,0.263)
+    };
+    \draw[thick, orange!85!black] plot coordinates {
+        (0,0.275) (1,0.858) (2,0.679) (3,0.417) (4,0.246) (5,0.158)
+    };
+    \draw[thick, blue!75!black] plot coordinates {
+        (0,0.275) (1,0.887) (2,0.729) (3,0.442) (4,0.312) (5,0.096)
+    };
+    \draw[thick, teal] plot coordinates {
+        (0,0.275) (1,0.433) (2,0.517) (3,0.504) (4,0.450) (5,0.346)
+    };
+
+    \node[draw, fill=white, anchor=north east, font=\scriptsize, align=left] at (4.95,0.93) {
+        \textcolor{blue!75!black}{---} 5 niveaux dét.\\
+        \textcolor{orange!85!black}{---} 2 niveaux dét.\\
+        \textcolor{teal}{---} 5 niveaux prob.\\
+        \textcolor{gray!80!black}{- -} Aléatoire
+    };
+\end{tikzpicture}
+}
+\caption{Évolution de la précision $P@8$ au fil des 6 salles visitées sur le profil \texttt{campagne}.}
+\label{fig:courbe_campagne}
+\end{figure}
+
+\subsection{Adaptation à un changement d'intérêt en cours de visite}
+
+Un système adaptatif doit également pouvoir se réorienter lorsque l'utilisateur change de sujet d'attention. Dans la quatrième expérience, le visiteur simulé s'intéresse d'abord à \texttt{campagne} (salles $S_0$ à $S_2$), puis marque une pause (5 tops \texttt{synchrone}) avant de basculer vers \texttt{spectacle} (salles $S_3$ à $S_7$) en mode probabiliste. Le tableau~\ref{tab:bascule} rapporte la précision moyenne durant la première phase ($S_1\text{--}S_2$) et après la reconversion ($S_4\text{--}S_7$).
+
+\begin{table}[H]
+\centering
+\caption{Influence de $(\tau, \sigma)$ lors d'une bascule d'intérêt de \texttt{campagne} vers \texttt{spectacle}.}
+\label{tab:bascule}
+\begin{tabular}{cccc}
+\toprule
+$\tau$ & $\sigma$ & \textbf{Phase 1 ($S_1\text{--}S_2$)} & \textbf{Reconversion Phase 2 ($S_4\text{--}S_7$)} \\
+\midrule
+$0{,}05$ & $0{,}10$ & $0{,}343$ & $0{,}228$ \\
+$0{,}20$ & $0{,}10$ & $0{,}465$ & $0{,}273$ \\
+$0{,}50$ & $0{,}10$ & $0{,}598$ & $0{,}294$ \\
+$0{,}20$ & $0{,}00$ & $0{,}520$ & $0{,}290$ \\
+$0{,}20$ & $0{,}30$ & $0{,}455$ & $0{,}261$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On constate que $\tau$ pilote directement la vitesse de reconversion : à $\tau = 0{,}05$, le système peine à quitter le profil initial ($0{,}228$ en phase 2, proche du taux aléatoire de $0{,}193$), alors qu'à $\tau = 0{,}20$ puis $0{,}50$ la bascule vers \texttt{spectacle} s'effectue nettement ($0{,}273$ et $0{,}294$). Concernant $\sigma$, le fait d'activer l'amortissement entre chaque salle (y compris pendant la phase 2) limite légèrement le pic de précision ($0{,}261$ à $\sigma=0{,}30$ contre $0{,}290$ à $\sigma=0{,}00$), mais garantit qu'en l'absence de clics prolongés les anciens tags ne restent pas figés indéfiniment à des valeurs extrêmes.
+
+\subsection{Limites observées dans le prototype}
+
+L'analyse du code et de l'exécution 3D fait apparaître quelques limites techniques indépendantes des algorithmes d'adaptation :
+\begin{itemize}
+    \item la taille réduite de la base (76 tableaux pour 25 salles de capacité 8) implique que la visite d'environ 10 salles suffit à afficher tout le catalogue ; dans ce contexte, le mode probabiliste prolonge utilement la découverte ;
+    \item côté scène 3D, si la caméra démarre désormais bien dans la salle initiale $(0,0)$ peuplée dès l'initialisation, \texttt{init()} génère uniquement les cloisons sur les faces $+5$ des cellules et \texttt{onSalle()} ne contraint pas les indices $(i, j)$ à $[0, 4]^2$, ce qui peut afficher des tableaux sans mur sur les bordures $i=0$, $j=0$ ou hors grille ; de plus, \texttt{CAI04.jpg} et \texttt{CAI06.jpg} sont absentes du dossier d'assets (où figure \texttt{CAI006.jpg}).
+\end{itemize}
+
+% ============================================================================
+% SECTION 6
+% ============================================================================
+\section{Conclusion}
+
+Ce travail a permis de doter le musée virtuel d'une chaîne complète de génération adaptative : correction et structuration de la taxonomie sur 5 niveaux, intégration de la co-construction asynchrone et de l'amortissement synchrone, propagation hiérarchique ascendante et descendante des degrés d'intérêt, et sélection probabiliste sans remise des œuvres.
+
+Les expérimentations menées sur le banc de test montrent que l'adaptation est effective face au hasard et que la propagation multiniveau apporte un gain réel de rappel et de généralisation vers les concepts frères dès les premiers clics. À plus long terme, l'enrichissement de la base d'œuvres (au-delà de 200 tableaux) et l'ajout de murs périphériques fermant la matrice $5 \times 5$ permettraient d'exploiter pleinement la navigation continue sans épuisement prématuré des thèmes.
+
+% ============================================================================
+% BIBLIOGRAPHIE
+% ============================================================================
+\begin{thebibliography}{9}
+\setlength{\itemsep}{2pt}
+\small
+
+\bibitem{bonis2009}
+B. Bonis, J. Stamos, S. Vosinakis, I. Andreou et T. Panayiotopoulos.
+\textit{A platform for virtual museums with personalized content}.
+Multimedia Tools and Applications, vol.~42, n\textsuperscript{o}~2, p.~139--159, 2009.
+
+\bibitem{rajaonarivo2017}
+L. Rajaonarivo, M. Courgeon, E. Maisel et P. De Loor.
+\textit{Inline co-evolution between users and information presentation for data exploration}.
+ACM Press, p.~215--219, 2017.
+
+\bibitem{alves2018}
+T. Alves.
+\textit{Anticipation de services dans un monde ouvert}.
+Rapport de stage Master 2 SIIA, Lab-STICC / UBO, 2018.
+
+\bibitem{enonce2023}
+E. Maisel et P. Deloor.
+\textit{IEVA -- Interface Adaptative : énoncé du projet Musée Virtuel}.
+Support de TP / Projet, novembre 2023.
+
+\end{thebibliography}
+
+\end{document}
