@@ -1,0 +1,31 @@
+# Python / environnement virtuel
+musee/
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+requis.txt
+
+# Fichiers temporaires LaTeX (rapport.pdf et rapport.tex sont suivis)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# Sauvegardes éditeur et fichiers OS
+*~
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Supports de cours, TP0, scripts de génération et assets non utilisés
+musee-base/articles/
+musee-base/cours.pdf
+musee-base/enonce.pdf
+musee-base/tp0/
+musee-base/data/
+musee-base/client/assets/expo1/
